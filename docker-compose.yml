@@ -1,0 +1,66 @@
+name: paddleocr-vl-spark
+
+services:
+  vllm:
+    image: ${VLLM_IMAGE:-vllm/vllm-openai:latest}
+    container_name: paddleocr-vl
+    runtime: nvidia
+    environment:
+      - NVIDIA_VISIBLE_DEVICES=all
+    command:
+      - /models/PaddleOCR-VL-1.6
+      - --served-model-name=PaddleOCR-VL-1.6
+      - --host=0.0.0.0
+      - --port=8010
+      - --gpu-memory-utilization=${GPU_MEM_UTIL:-0.20}
+      - --max-model-len=16384
+      - --max-num-batched-tokens=16384
+      - --max-num-seqs=4
+      - --no-enable-prefix-caching
+      - --mm-processor-cache-gb=0
+      - --trust-request-mm-kwargs
+    volumes:
+      - ${MODELS_DIR:-./models}:/models:ro
+    ports:
+      - "8010:8010"
+    shm_size: "8gb"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8010/v1/models', timeout=3)\" || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 40
+      start_period: 120s
+
+  api:
+    image: ${API_IMAGE:-paddleocr-vl-api:local}
+    build:
+      context: ./pipeline
+      args:
+        PIP_INDEX_URL: ${PIP_INDEX_URL:-https://pypi.org/simple}
+    container_name: paddleocr-vl-api
+    command: ["uvicorn", "server:app", "--host", "0.0.0.0", "--port", "8011"]
+    depends_on:
+      vllm:
+        condition: service_healthy
+    environment:
+      - VLLM_URL=http://vllm:8010/v1
+      - VLLM_MODEL=PaddleOCR-VL-1.6
+      - PIPELINE_VERSION=v1.6
+      - PADDLE_DEVICE=cpu
+      - PADDLE_PDX_MODEL_SOURCE=${MODEL_SOURCE:-modelscope}
+      - PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK=True
+      - SEAL=${SEAL:-true}
+      - ORIENTATION=${ORIENTATION:-false}
+      - UNWARP=${UNWARP:-false}
+    volumes:
+      - ${PADDLEX_CACHE:-./paddlex-cache}:/root/.paddlex
+    ports:
+      - "8011:8011"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8011/health', timeout=3)\" || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
